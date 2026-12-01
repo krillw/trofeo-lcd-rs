@@ -15,6 +15,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+// Optional user-supplied fallback, loaded once at startup of text rendering.
+fn fallback() -> Option<&'static Font> {
+    static F: OnceLock<Option<Font>> = OnceLock::new();
+    F.get_or_init(|| {
+        let path = std::env::var_os("TROFEO_FONT_FILE").map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("WINDIR").map(|p| std::path::PathBuf::from(p).join("Fonts").join("segoeui.ttf")))?;
+        Font::from_bytes(std::fs::read(path).ok()?, FontSettings::default()).ok()
+    }).as_ref()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Weight {
     Light,
@@ -92,8 +102,15 @@ fn glyph(c: char, px: f32, w: Weight) -> Rc<Glyph> {
         cache
             .entry((w, c, key))
             .or_insert_with(|| {
-                let c2 = usable(c, w);
-                let (m, cov) = font(w).rasterize(c2, key as f32 / 2.0);
+                let primary = font(w);
+                let (selected, c2) = if primary.lookup_glyph_index(c) != 0 {
+                    (primary, c)
+                } else if let Some(f) = fallback().filter(|f| f.lookup_glyph_index(c) != 0) {
+                    (f, c)
+                } else {
+                    (primary, usable(c, w))
+                };
+                let (m, cov) = selected.rasterize(c2, key as f32 / 2.0);
                 Rc::new(Glyph { w: m.width, h: m.height, xmin: m.xmin, ymin: m.ymin, advance: m.advance_width, cov })
             })
             .clone()
